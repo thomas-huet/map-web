@@ -167,7 +167,7 @@ const map = new maplibregl.Map({
 });
 map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
-map.addControl(new maplibregl.AttributionControl({ compact:true }), 'bottom-left');
+map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
 map.on('load', () => {
   for (const l of LAYERS.filter(l => l.url)) {
