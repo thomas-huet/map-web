@@ -177,6 +177,7 @@ map.on('load', () => {
   setLayer(current);
   setContours(contoursOn);
   setBike(bikeOn);
+  setPeaks(peaksOn);
 });
 
 // Triangle icon for mountain peaks, drawn on demand so style.json needs no sprite entry
@@ -203,7 +204,7 @@ function setLayer(id){
 
 // Overlays live inside style.json (under roads/labels). Raster basemaps are added on top of the whole style,
 // so while one is selected the overlays are lifted above it; on the OpenStreetMap base they return to their place.
-const OVERLAY_HOME = { 'contour-lines':'aeroway_fill', 'bike-lanes':'waterway_line_label', 'contour-labels':'mountain_peak' };
+const OVERLAY_HOME = { 'contour-lines':'aeroway_fill', 'bike-lanes':'waterway_line_label', 'contour-labels':'mountain_peak_z13' };
 function placeOverlays(){
   const raster = current !== 'base';
   for (const id of ['contour-lines', 'bike-lanes', 'contour-labels'])
@@ -246,6 +247,19 @@ panel.append(brow);
 function setBike(on){
   bikeOn = on; store.set('bike', on);
   if (map.getLayer('bike-lanes')) map.setLayoutProperty('bike-lanes', 'visibility', on ? 'visible' : 'none');
+}
+let peaksOn = store.get('peaks', false);
+const prow = document.createElement('label');
+prow.className = 'opt';
+prow.innerHTML = '<input type="checkbox"><span>Mountain peaks</span>';
+const pbox = prow.querySelector('input');
+pbox.checked = peaksOn;
+pbox.addEventListener('change', () => setPeaks(pbox.checked));
+panel.append(prow);
+function setPeaks(on){
+  peaksOn = on; store.set('peaks', on);
+  for (const id of ['mountain_peak', 'mountain_peak_z11', 'mountain_peak_z12', 'mountain_peak_z13'])
+    if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
 }
 const lbtn = $('#lbtn');
 function togglePanel(open){ panel.classList.toggle('show', open); lbtn.setAttribute('aria-expanded', open); }
