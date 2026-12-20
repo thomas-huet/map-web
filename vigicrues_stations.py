@@ -5,8 +5,6 @@ The station list comes from Vigicrues (StaEntVigiCru.json, which has no position
 Hub'Eau, the open API of the service that runs Vigicrues, matched on the station code.
 
     python3 vigicrues_stations.py                          # writes stations.json
-    python3 vigicrues_stations.py --geojson stations.geojson
-    python3 vigicrues_stations.py --in-service-only
 """
 import argparse, json, sys, urllib.request
 
@@ -37,8 +35,6 @@ def hubeau_stations():
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('-o', '--output', default='stations.json')
-    ap.add_argument('--geojson', metavar='FILE', help='also write a GeoJSON FeatureCollection')
-    ap.add_argument('--in-service-only', action='store_true', help='skip stations marked as no longer in service')
     a = ap.parse_args()
 
     vigi = vigicrues_stations()
@@ -49,25 +45,18 @@ def main():
         code, lon, lat = s['code_station'], s.get('longitude_station'), s.get('latitude_station')
         if code not in vigi or lon is None or lat is None:
             continue
-        if a.in_service_only and not s.get('en_service'):
+        if not s.get('en_service'):
             continue
         seen.add(code)
         v = vigi[code]
         stations.append({'id': code, 'name': v['name'] or s.get('libelle_station'),
                          'river': v['river'] or s.get('libelle_cours_eau'),
-                         'lat': round(lat, 6), 'lon': round(lon, 6), 'in_service': bool(s.get('en_service'))})
+                         'lat': round(lat, 6), 'lon': round(lon, 6)})
     stations.sort(key=lambda s: s['id'])
 
     json.dump(stations, open(a.output, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(f'Wrote {len(stations)} stations to {a.output}')
     print(f'{len(vigi) - len(seen)} Vigicrues entries have no match in Hub\'Eau (not stations, or no position)')
-
-    if a.geojson:
-        fc = {'type': 'FeatureCollection', 'features': [
-            {'type': 'Feature', 'geometry': {'type': 'Point', 'coordinates': [s['lon'], s['lat']]},
-             'properties': {k: s[k] for k in ('id', 'name', 'river', 'in_service')}} for s in stations]}
-        json.dump(fc, open(a.geojson, 'w', encoding='utf-8'), ensure_ascii=False)
-        print(f'Wrote {a.geojson}')
 
 
 if __name__ == '__main__':

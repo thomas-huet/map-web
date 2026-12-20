@@ -298,7 +298,7 @@ function setStations(on){
 function loadStations(){
   if (stationsReady) return stationsReady;
   return stationsReady = fetch('stations.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(list => {
-    map.addSource('stations', { type:'geojson', data:{ type:'FeatureCollection', features:list.filter(s => s.in_service !== false).map(s => ({
+    map.addSource('stations', { type:'geojson', data:{ type:'FeatureCollection', features:list.map(s => ({
       type:'Feature', geometry:{ type:'Point', coordinates:[s.lon, s.lat] }, properties:{ id:s.id, name:s.name || s.id, river:s.river || '' } })) } });
     map.addLayer({ id:'stations', type:'circle', source:'stations', minzoom:7,
       layout:{ visibility: stationsOn ? 'visible' : 'none' },
