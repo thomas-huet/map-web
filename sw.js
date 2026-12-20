@@ -1,5 +1,5 @@
 // Offline cache: app shell + every map resource you have already viewed.
-const SHELL = 'shell-v4';
+const SHELL = 'shell-v5';
 const TILES = 'tiles-v1';
 const MAX_TILES = 12000; // oldest entries are dropped beyond this
 const CDN = [
@@ -11,7 +11,7 @@ const CDN = [
 
 self.addEventListener('install', e => {
   e.waitUntil(
-    caches.open(SHELL).then(c => c.addAll(['./', 'index.html', 'favicon.svg', 'style.json', ...CDN])).then(() => self.skipWaiting())
+    caches.open(SHELL).then(c => c.addAll(['./', 'index.html', 'favicon.svg', 'style.json', 'stations.json', ...CDN])).then(() => self.skipWaiting())
   );
 });
 
