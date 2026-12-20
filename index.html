@@ -77,6 +77,22 @@ button{font:inherit;color:inherit;cursor:pointer}
 body:has(#search.open) #net{top:calc(var(--gap) + var(--size) + 8px + env(safe-area-inset-top,0px))}
 .me{width:18px;height:18px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.25),0 1px 6px rgba(0,0,0,.4)}
 .maplibregl-ctrl-attrib{font-size:11px}
+/* Station popup */
+.maplibregl-popup-content{background:var(--surface);color:var(--ink);border-radius:12px;box-shadow:var(--shadow);padding:12px 14px;font:inherit}
+.maplibregl-popup-close-button{color:var(--muted);font-size:18px;padding:2px 8px}
+.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip{border-top-color:var(--surface)}
+.maplibregl-popup-anchor-top .maplibregl-popup-tip,.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,.maplibregl-popup-anchor-top-right .maplibregl-popup-tip{border-bottom-color:var(--surface)}
+.maplibregl-popup-anchor-left .maplibregl-popup-tip{border-right-color:var(--surface)}
+.maplibregl-popup-anchor-right .maplibregl-popup-tip{border-left-color:var(--surface)}
+.st{min-width:230px}
+.st strong{display:block;padding-right:18px}
+.st small,.st .st-when,.st .st-axis{color:var(--muted);font-size:12px}
+.st small{display:block}
+.st-body{margin-top:8px}
+.st-val{font-size:26px;font-weight:600;line-height:1.1}
+.st-val span{font-size:14px;font-weight:400;color:var(--muted)}
+.st svg{display:block;margin:8px 0 2px}
+.st-axis{display:flex;justify-content:space-between}
 @media (prefers-reduced-motion:reduce){#bar{transition:none}}
 </style>
 </head>
@@ -178,6 +194,7 @@ map.on('load', () => {
   setContours(contoursOn);
   setBike(bikeOn);
   setPeaks(peaksOn);
+  if (stationsOn) loadStations();
 });
 
 // Triangle icon for mountain peaks, drawn on demand so style.json needs no sprite entry
@@ -209,6 +226,7 @@ function placeOverlays(){
   const raster = current !== 'base';
   for (const id of ['contour-lines', 'bike-lanes', 'contour-labels'])
     if (map.getLayer(id)) map.moveLayer(id, raster ? undefined : OVERLAY_HOME[id]);
+  if (map.getLayer('stations')) map.moveLayer('stations');
 }
 
 // ---------- Layer panel ----------
@@ -260,6 +278,90 @@ function setPeaks(on){
   peaksOn = on; store.set('peaks', on);
   for (const id of ['mountain_peak', 'mountain_peak_z11', 'mountain_peak_z12', 'mountain_peak_z13'])
     if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+}
+let stationsOn = store.get('stations', false), stationsReady = null;
+const srow = document.createElement('label');
+srow.className = 'opt';
+srow.innerHTML = '<input type="checkbox"><span>River flow stations</span>';
+const sbox = srow.querySelector('input');
+sbox.checked = stationsOn;
+sbox.addEventListener('change', () => setStations(sbox.checked));
+panel.append(srow);
+function setStations(on){
+  stationsOn = on; store.set('stations', on);
+  if (on) loadStations().then(show);
+  else show();
+  function show(){ if (map.getLayer('stations')) map.setLayoutProperty('stations', 'visibility', stationsOn ? 'visible' : 'none'); }
+}
+
+// ---------- River flow stations (stations.json, written by vigicrues_stations.py) ----------
+function loadStations(){
+  if (stationsReady) return stationsReady;
+  return stationsReady = fetch('stations.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(list => {
+    map.addSource('stations', { type:'geojson', data:{ type:'FeatureCollection', features:list.filter(s => s.in_service !== false).map(s => ({
+      type:'Feature', geometry:{ type:'Point', coordinates:[s.lon, s.lat] }, properties:{ id:s.id, name:s.name || s.id, river:s.river || '' } })) } });
+    map.addLayer({ id:'stations', type:'circle', source:'stations', minzoom:7,
+      layout:{ visibility: stationsOn ? 'visible' : 'none' },
+      paint:{ 'circle-color':'#0b6bcb', 'circle-stroke-color':'#fff', 'circle-stroke-width':1.5,
+        'circle-radius':['interpolate', ['linear'], ['zoom'], 7, 3, 12, 6, 16, 8] } });
+    map.on('click', 'stations', e => stationPopup(e.features[0]));
+    map.on('mouseenter', 'stations', () => map.getCanvas().style.cursor = 'pointer');
+    map.on('mouseleave', 'stations', () => map.getCanvas().style.cursor = '');
+    placeOverlays();
+  }).catch(err => { stationsReady = null; console.warn('Could not load stations.json', err); });
+}
+
+const toMs = d => typeof d === 'number' ? d : Date.parse(/[zZ]$|[+-]\d\d:?\d\d$/.test(d) ? d : d + 'Z');
+// Flow in m³/s for the last 24 h, oldest first. Vigicrues first; Hub'Eau (same data, delayed) if Vigicrues is unreachable or empty.
+async function fetchFlow(id){
+  const since = Date.now() - 864e5;
+  const sources = [
+    async () => {
+      const j = await (await fetch(`https://www.vigicrues.gouv.fr/services/observations.json?CdStationHydro=${encodeURIComponent(id)}&GrdSerie=Q&FormatDate=iso`)).json();
+      return (j.Serie?.ObssHydro || []).map(o => ({ t:toMs(o.DtObsHydro), v:o.ResObsHydro }));
+    },
+    async () => {
+      const u = `https://hubeau.eaufrance.fr/api/v2/hydrometrie/observations_tr?code_entite=${encodeURIComponent(id)}&grandeur_hydro=Q&date_debut_obs=${encodeURIComponent(new Date(since).toISOString())}&size=1000&fields=date_obs,resultat_obs`;
+      const j = await (await fetch(u)).json();
+      return (j.data || []).map(o => ({ t:toMs(o.date_obs), v:o.resultat_obs / 1000 })); // Hub'Eau gives l/s
+    }
+  ];
+  for (const src of sources) {
+    try {
+      const pts = (await src()).filter(p => p.t >= since && Number.isFinite(p.v)).sort((a, b) => a.t - b.t);
+      if (pts.length) return pts;
+    } catch {}
+  }
+  return [];
+}
+const fmtQ = v => v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+function spark(pts){
+  const W = 260, H = 80, pad = 6, t1 = Date.now(), t0 = t1 - 864e5;
+  let lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v));
+  if (hi - lo < 1e-9) { lo -= .5; hi += .5; }
+  const x = t => pad + (t - t0) / (t1 - t0) * (W - 2 * pad), y = v => pad + (1 - (v - lo) / (hi - lo)) * (H - 2 * pad);
+  const line = pts.map(p => `${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
+  const last = pts[pts.length - 1];
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Flow over the last 24 hours">` +
+    `<polygon points="${x(pts[0].t).toFixed(1)},${H - pad} ${line} ${x(last.t).toFixed(1)},${H - pad}" fill="var(--accent)" opacity=".15"/>` +
+    `<polyline points="${line}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>` +
+    `<circle cx="${x(last.t).toFixed(1)}" cy="${y(last.v).toFixed(1)}" r="3.5" fill="var(--accent)"/></svg>`;
+}
+function stationPopup(f){
+  const { id, name, river } = f.properties;
+  const el = document.createElement('div'); el.className = 'st';
+  const title = document.createElement('strong'); title.textContent = name; el.append(title);
+  if (river) { const s = document.createElement('small'); s.textContent = river; el.append(s); }
+  const body = document.createElement('div'); body.className = 'st-body'; body.textContent = 'Loading…'; el.append(body);
+  new maplibregl.Popup({ maxWidth:'300px', offset:10 }).setLngLat(f.geometry.coordinates.slice()).setDOMContent(el).addTo(map);
+  fetchFlow(id).then(pts => {
+    if (!pts.length) { body.textContent = 'No flow measurements in the last 24 hours for this station.'; return; }
+    const last = pts[pts.length - 1], vs = pts.map(p => p.v);
+    body.innerHTML = `<div class="st-val">${fmtQ(last.v)} <span>m³/s</span></div>` +
+      `<div class="st-when">${new Date(last.t).toLocaleString([], { weekday:'short', hour:'2-digit', minute:'2-digit' })}</div>` +
+      spark(pts) + `<div class="st-axis"><span>24 h ago</span><span>now</span></div>` +
+      `<div class="st-when">min ${fmtQ(Math.min(...vs))} · max ${fmtQ(Math.max(...vs))} m³/s</div>`;
+  }).catch(() => { body.textContent = 'Could not load measurements.'; });
 }
 const lbtn = $('#lbtn');
 function togglePanel(open){ panel.classList.toggle('show', open); lbtn.setAttribute('aria-expanded', open); }
