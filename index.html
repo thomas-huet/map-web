@@ -160,7 +160,7 @@ dem.setupMaplibre(maplibregl);
 maplibregl.setRTLTextPlugin(RTL_PLUGIN, false);
 const map = new maplibregl.Map({
   container:'map',
-  style:'https://tiles.openfreemap.org/styles/liberty',
+  style:'style.json',
   center:view.center, zoom:view.zoom, bearing:0, pitch:0,
   attributionControl:false, maxPitch:0, dragRotate:false, pitchWithRotate:false,
   hash:true // keeps #zoom/lat/lng in the URL; a shared link overrides the saved view
@@ -177,14 +177,12 @@ map.on('load', () => {
   map.addSource('contours', { type:'vector', minzoom:9, maxzoom:15, attribution:'Elevation: Mapzen / AWS Open Data',
     tiles:[dem.contourProtocolUrl({ thresholds:{ 9:[200,1000], 11:[100,500], 12:[50,200], 13:[20,100], 14:[10,50] } })] });
   const off = { visibility:'none' };
-  map.addLayer({ id:'contour-casing', type:'line', source:'contours', 'source-layer':'contours', layout:off,
-    paint:{ 'line-color':'#ffffff', 'line-opacity':0.35, 'line-width':['match',['get','level'],1,2.6,1.6] } });
   map.addLayer({ id:'contour-lines', type:'line', source:'contours', 'source-layer':'contours', layout:off,
-    paint:{ 'line-color':'#7a4a1e', 'line-opacity':0.8, 'line-width':['match',['get','level'],1,1.2,0.5] } });
+    paint:{ 'line-color':'#7a4a1e', 'line-opacity':0.3, 'line-width':['match',['get','level'],1,1.2,0.5] } });
   map.addLayer({ id:'contour-labels', type:'symbol', source:'contours', 'source-layer':'contours', filter:['>',['get','level'],0],
     layout:{ visibility:'none', 'symbol-placement':'line', 'text-size':11, 'text-font':['Noto Sans Regular'],
       'text-field':['concat',['to-string',['get','ele']],' m'] },
-    paint:{ 'text-color':'#5a3510', 'text-halo-color':'#ffffff', 'text-halo-width':1.5 } });
+    paint:{ 'text-color':'#5a3510', 'text-halo-color':'#ffffff', 'text-halo-width':1, 'text-opacity':0.6 } });
   setLayer(current);
   setContours(contoursOn);
 });
@@ -221,7 +219,7 @@ cbox.addEventListener('change', () => setContours(cbox.checked));
 panel.append(crow);
 function setContours(on){
   contoursOn = on; store.set('contours', on);
-  for (const id of ['contour-casing', 'contour-lines', 'contour-labels'])
+  for (const id of ['contour-lines', 'contour-labels'])
     if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
 }
 const lbtn = $('#lbtn');

@@ -11,7 +11,7 @@ const CDN = [
 
 self.addEventListener('install', e => {
   e.waitUntil(
-    caches.open(SHELL).then(c => c.addAll(['./', 'index.html', ...CDN])).then(() => self.skipWaiting())
+    caches.open(SHELL).then(c => c.addAll(['./', 'index.html', 'favicon.svg', 'style.json', ...CDN])).then(() => self.skipWaiting())
   );
 });
 
