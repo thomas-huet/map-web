@@ -84,14 +84,14 @@ body:has(#search.open) #net{top:calc(var(--gap) + var(--size) + 8px + env(safe-a
 .maplibregl-popup-anchor-top .maplibregl-popup-tip,.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,.maplibregl-popup-anchor-top-right .maplibregl-popup-tip{border-bottom-color:var(--surface)}
 .maplibregl-popup-anchor-left .maplibregl-popup-tip{border-right-color:var(--surface)}
 .maplibregl-popup-anchor-right .maplibregl-popup-tip{border-left-color:var(--surface)}
-.st{min-width:230px}
+.st{min-width:260px}
 .st strong{display:block;padding-right:18px}
 .st small,.st .st-when,.st .st-axis{color:var(--muted);font-size:12px}
 .st small{display:block}
 .st-body{margin-top:8px}
 .st-val{font-size:26px;font-weight:600;line-height:1.1}
 .st-val span{font-size:14px;font-weight:400;color:var(--muted)}
-.st svg{display:block;margin:8px 0 2px}
+.st svg{display:block;margin:6px 0 2px}
 .st-axis{display:flex;justify-content:space-between}
 @media (prefers-reduced-motion:reduce){#bar{transition:none}}
 </style>
@@ -312,18 +312,20 @@ function loadStations(){
 }
 
 const toMs = d => typeof d === 'number' ? d : Date.parse(/[zZ]$|[+-]\d\d:?\d\d$/.test(d) ? d : d + 'Z');
-// Flow in m³/s for the last 24 h, oldest first. Vigicrues first; Hub'Eau (same data, delayed) if Vigicrues is unreachable or empty.
-async function fetchFlow(id){
+// Last 24 h of one series, oldest first: kind 'Q' = flow in m³/s, 'H' = water level in m.
+// Vigicrues first; Hub'Eau (same data, delayed) if Vigicrues is unreachable or empty.
+async function fetchKind(id, kind){
   const since = Date.now() - 864e5;
   const sources = [
     async () => {
-      const j = await (await fetch(`https://www.vigicrues.gouv.fr/services/observations.json?CdStationHydro=${encodeURIComponent(id)}&GrdSerie=Q&FormatDate=iso`)).json();
+      const j = await (await fetch(`https://www.vigicrues.gouv.fr/services/observations.json?CdStationHydro=${encodeURIComponent(id)}&GrdSerie=${kind}&FormatDate=iso`)).json();
+      if (j.Serie?.GrdSerie && j.Serie.GrdSerie !== kind) return [];
       return (j.Serie?.ObssHydro || []).map(o => ({ t:toMs(o.DtObsHydro), v:o.ResObsHydro }));
     },
     async () => {
-      const u = `https://hubeau.eaufrance.fr/api/v2/hydrometrie/observations_tr?code_entite=${encodeURIComponent(id)}&grandeur_hydro=Q&date_debut_obs=${encodeURIComponent(new Date(since).toISOString())}&size=1000&fields=date_obs,resultat_obs`;
+      const u = `https://hubeau.eaufrance.fr/api/v2/hydrometrie/observations_tr?code_entite=${encodeURIComponent(id)}&grandeur_hydro=${kind}&date_debut_obs=${encodeURIComponent(new Date(since).toISOString())}&size=1000&fields=date_obs,resultat_obs`;
       const j = await (await fetch(u)).json();
-      return (j.data || []).map(o => ({ t:toMs(o.date_obs), v:o.resultat_obs / 1000 })); // Hub'Eau gives l/s
+      return (j.data || []).map(o => ({ t:toMs(o.date_obs), v:o.resultat_obs / 1000 })); // Hub'Eau gives l/s and mm
     }
   ];
   for (const src of sources) {
@@ -334,16 +336,47 @@ async function fetchFlow(id){
   }
   return [];
 }
-const fmtQ = v => v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
-function spark(pts){
-  const W = 260, H = 80, pad = 6, t1 = Date.now(), t0 = t1 - 864e5;
+// Flow when the station has it, otherwise water level.
+async function fetchSeries(id){
+  for (const kind of ['Q', 'H']) {
+    const pts = await fetchKind(id, kind);
+    if (pts.length) return { kind, pts };
+  }
+  return { kind:'Q', pts:[] };
+}
+const decimals = step => Math.min(3, Math.max(0, -Math.floor(Math.log10(step) + 1e-9)));
+const fmtV = (v, kind) => kind === 'H' ? v.toFixed(2) : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+function niceTicks(lo, hi, n = 4){
+  const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
+  const step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag, ticks = [];
+  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + step * 1e-9; v += step) ticks.push(+v.toFixed(10));
+  return { ticks, step };
+}
+// Ticks every 6 h on local-time boundaries (00, 06, 12, 18) within [t0, t1].
+function timeTicks(t0, t1){
+  const d = new Date(t0); d.setMinutes(0, 0, 0);
+  while (d.getHours() % 6 !== 0 || d.getTime() < t0) d.setHours(d.getHours() + 1);
+  const out = [];
+  for (; d.getTime() <= t1; d.setHours(d.getHours() + 6)) out.push(d.getTime());
+  return out;
+}
+function spark(pts, kind){
+  const W = 290, H = 120, pl = 40, pr = 12, pt = 8, pb = 20, t1 = Date.now(), t0 = t1 - 864e5;
   let lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v));
   if (hi - lo < 1e-9) { lo -= .5; hi += .5; }
-  const x = t => pad + (t - t0) / (t1 - t0) * (W - 2 * pad), y = v => pad + (1 - (v - lo) / (hi - lo)) * (H - 2 * pad);
+  const padV = (hi - lo) * .08; lo -= padV; hi += padV;
+  const x = t => pl + (t - t0) / (t1 - t0) * (W - pl - pr), y = v => pt + (1 - (v - lo) / (hi - lo)) * (H - pt - pb);
+  const { ticks, step } = niceTicks(lo, hi), dec = decimals(step), base = H - pb;
   const line = pts.map(p => `${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
   const last = pts[pts.length - 1];
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Flow over the last 24 hours">` +
-    `<polygon points="${x(pts[0].t).toFixed(1)},${H - pad} ${line} ${x(last.t).toFixed(1)},${H - pad}" fill="var(--accent)" opacity=".15"/>` +
+  const txt = 'font-size="10" fill="var(--muted)"', grid = 'stroke="var(--line)" stroke-width="1"';
+  let g = '';
+  for (const v of ticks) g += `<line x1="${pl}" x2="${W - pr}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" ${grid}/>` +
+    `<text x="${pl - 5}" y="${(y(v) + 3.5).toFixed(1)}" text-anchor="end" ${txt}>${v.toFixed(dec)}</text>`;
+  for (const t of timeTicks(t0, t1)) g += `<line x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${pt}" y2="${base + 4}" ${grid}/>` +
+    `<text x="${x(t).toFixed(1)}" y="${H - 4}" text-anchor="middle" ${txt}>${new Date(t).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${kind === 'H' ? 'Water level' : 'Flow'} over the last 24 hours">${g}` +
+    `<polygon points="${x(pts[0].t).toFixed(1)},${base} ${line} ${x(last.t).toFixed(1)},${base}" fill="var(--accent)" opacity=".15"/>` +
     `<polyline points="${line}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>` +
     `<circle cx="${x(last.t).toFixed(1)}" cy="${y(last.v).toFixed(1)}" r="3.5" fill="var(--accent)"/></svg>`;
 }
@@ -353,14 +386,15 @@ function stationPopup(f){
   const title = document.createElement('strong'); title.textContent = name; el.append(title);
   if (river) { const s = document.createElement('small'); s.textContent = river; el.append(s); }
   const body = document.createElement('div'); body.className = 'st-body'; body.textContent = 'Loading…'; el.append(body);
-  new maplibregl.Popup({ maxWidth:'300px', offset:10 }).setLngLat(f.geometry.coordinates.slice()).setDOMContent(el).addTo(map);
-  fetchFlow(id).then(pts => {
-    if (!pts.length) { body.textContent = 'No flow measurements in the last 24 hours for this station.'; return; }
-    const last = pts[pts.length - 1], vs = pts.map(p => p.v);
-    body.innerHTML = `<div class="st-val">${fmtQ(last.v)} <span>m³/s</span></div>` +
+  new maplibregl.Popup({ maxWidth:'330px', offset:10 }).setLngLat(f.geometry.coordinates.slice()).setDOMContent(el).addTo(map);
+  fetchSeries(id).then(({ kind, pts }) => {
+    if (!pts.length) { body.textContent = 'No measurements in the last 24 hours for this station.'; return; }
+    const last = pts[pts.length - 1], vs = pts.map(p => p.v), unit = kind === 'H' ? 'm' : 'm³/s';
+    body.innerHTML = `<div class="st-when">${kind === 'H' ? 'Water level (no flow data for this station)' : 'Flow'}</div>` +
+      `<div class="st-val">${fmtV(last.v, kind)} <span>${unit}</span></div>` +
       `<div class="st-when">${new Date(last.t).toLocaleString([], { weekday:'short', hour:'2-digit', minute:'2-digit' })}</div>` +
-      spark(pts) + `<div class="st-axis"><span>24 h ago</span><span>now</span></div>` +
-      `<div class="st-when">min ${fmtQ(Math.min(...vs))} · max ${fmtQ(Math.max(...vs))} m³/s</div>`;
+      spark(pts, kind) +
+      `<div class="st-when">min ${fmtV(Math.min(...vs), kind)} · max ${fmtV(Math.max(...vs), kind)} ${unit}</div>`;
   }).catch(() => { body.textContent = 'Could not load measurements.'; });
 }
 const lbtn = $('#lbtn');
