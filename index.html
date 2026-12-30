@@ -3,23 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f4f4f2">
+<meta name="theme-color" content="#000000">
 <title>Map</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <style>
 :root{
-  --surface:#ffffff; --ink:#1d2327; --muted:#69737a; --line:#dde1e3; --accent:#0b6bcb; --hover:#eef1f2;
-  --shadow:0 1px 2px rgba(0,0,0,.18),0 2px 10px rgba(0,0,0,.12);
+  --surface:#000; --ink:#fff; --muted:#a0a0a0; --line:#333; --accent:#5aa8ff; --hover:#1c1c1c;
+  --shadow:0 0 0 1px var(--line);
   --gap:12px; --size:44px;
-  color-scheme:light;
-}
-@media (prefers-color-scheme:dark){
-  :root:not([data-theme="light"]){
-    --surface:#22282c; --ink:#e8ecee; --muted:#9aa5ab; --line:#363e43; --accent:#5aa8ff; --hover:#2d353a;
-    --shadow:0 1px 2px rgba(0,0,0,.5),0 2px 10px rgba(0,0,0,.4);
-    color-scheme:dark;
-  }
+  color-scheme:dark;
 }
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;background:var(--surface);color:var(--ink);
@@ -93,6 +86,16 @@ body:has(#search.open) #net{top:calc(var(--gap) + var(--size) + 8px + env(safe-a
 .st-val span{font-size:14px;font-weight:400;color:var(--muted)}
 .st svg{display:block;margin:6px 0 2px}
 .st-axis{display:flex;justify-content:space-between}
+/* Gas stations */
+#fuel-menu{margin-left:18px;padding-left:8px;border-left:1px solid var(--line)}
+#fuel-status{color:var(--muted);font-size:12px;padding:2px 8px 4px}
+.gas{min-width:240px;max-height:45vh;overflow:auto}
+.gas strong{display:block;padding-right:18px}
+.gas h3{font-size:13px;margin:10px 0 2px}
+.gas table{width:100%;border-collapse:collapse}
+.gas th{text-align:left;font-weight:400;padding:2px 10px 2px 0}
+.gas td{text-align:right;padding:2px 0 2px 8px;white-space:nowrap}
+.gas small,.gas .note{color:var(--muted);font-size:12px}
 @media (prefers-reduced-motion:reduce){#bar{transition:none}}
 </style>
 </head>
@@ -195,6 +198,7 @@ map.on('load', () => {
   setBike(bikeOn);
   setPeaks(peaksOn);
   if (stationsOn) loadStations();
+  if (gasOn) setGas(true);
 });
 
 // Triangle icon for mountain peaks, drawn on demand so style.json needs no sprite entry
@@ -226,7 +230,8 @@ function placeOverlays(){
   const raster = current !== 'base';
   for (const id of ['contour-lines', 'bike-lanes', 'contour-labels'])
     if (map.getLayer(id)) map.moveLayer(id, raster ? undefined : OVERLAY_HOME[id]);
-  if (map.getLayer('stations')) map.moveLayer('stations');
+  for (const id of ['stations', 'gas-stations'])
+    if (map.getLayer(id)) map.moveLayer(id);
 }
 
 // ---------- Layer panel ----------
@@ -397,6 +402,200 @@ function stationPopup(f){
       `<div class="st-when">min ${fmtV(Math.min(...vs), kind)} · max ${fmtV(Math.max(...vs), kind)} ${unit}</div>`;
   }).catch(() => { body.textContent = 'Could not load measurements.'; });
 }
+// ---------- Gas stations ----------
+// Feed listed on transport.data.gouv.fr ("Prix des carburants - Flux temps réel"), hosted by the Ministry of the Economy.
+// https://transport.data.gouv.fr/datasets/prix-des-carburants-en-france-flux-instantane-v2-amelioree
+const FUEL_EXPORT = 'https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/prix-des-carburants-en-france-flux-instantane-v2/exports/json';
+const FUELS = [
+  { key:'gazole', label:'Gazole' },
+  { key:'sp95',   label:'SP95' },
+  { key:'e10',    label:'SP95-E10' },
+  { key:'sp98',   label:'SP98' },
+  { key:'e85',    label:'E85' },
+  { key:'gplc',   label:'GPLc' },
+];
+const REFRESH_MS = 60 * 60 * 1000; // download at most once per hour
+const RETRY_MS = 5 * 60 * 1000;    // pause after a failed download
+const GAS_MIN_ZOOM = 9;            // about 10,000 stations: too crowded when zoomed further out
+
+let gasOn = store.get('gas', false);
+let selectedFuel = store.get('fuel', 'gazole');
+if (!FUELS.some(f => f.key === selectedFuel)) selectedFuel = 'gazole';
+let gasData = null;    // { fetchedAt, stations }
+let gasLoading = null; // promise of the load in progress
+let lastFailure = 0;
+
+// Menu: an overlay checkbox with the fuel choice underneath
+const gasRow = document.createElement('label');
+gasRow.className = 'opt';
+gasRow.innerHTML = '<input type="checkbox"><span>Gas stations (France)</span>';
+const gasBox = gasRow.querySelector('input');
+gasBox.checked = gasOn;
+gasBox.addEventListener('change', () => setGas(gasBox.checked));
+
+const fuelMenu = document.createElement('div');
+fuelMenu.id = 'fuel-menu';
+fuelMenu.setAttribute('role', 'radiogroup');
+fuelMenu.setAttribute('aria-label', 'Fuel type');
+fuelMenu.hidden = !gasOn;
+for (const fuel of FUELS) {
+  const row = document.createElement('label');
+  row.className = 'opt';
+  row.innerHTML = `<input type="radio" name="fuel" value="${fuel.key}"><span>${fuel.label}</span>`;
+  const radio = row.querySelector('input');
+  radio.checked = fuel.key === selectedFuel;
+  radio.addEventListener('change', () => setFuel(fuel.key));
+  fuelMenu.append(row);
+}
+fuelMenu.insertAdjacentHTML('beforeend', '<div id="fuel-status" aria-live="polite"></div>');
+panel.append(gasRow, fuelMenu);
+
+function setGas(on){
+  gasOn = on; store.set('gas', on);
+  fuelMenu.hidden = !on;
+  if (map.getLayer('gas-stations')) map.setLayoutProperty('gas-stations', 'visibility', on ? 'visible' : 'none');
+  if (on) refreshGas();
+}
+function setFuel(key){
+  selectedFuel = key; store.set('fuel', key);
+  if (map.getLayer('gas-stations')) map.setFilter('gas-stations', ['has', key]);
+}
+
+// One export row -> the compact record we keep
+function toStation(row){
+  // geom is {lon, lat} in the JSON export; [lat, lon] is accepted too
+  const [lat, lon] = Array.isArray(row.geom) ? row.geom : [row.geom?.lat, row.geom?.lon];
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const prices = {};
+  for (const { key } of FUELS) {
+    const price = Number(row[`${key}_prix`]);
+    if (price > 0) prices[key] = [price, row[`${key}_maj`] || null];
+  }
+  return { id:row.id, lat, lon, address:row.adresse || '', postcode:row.cp || '', city:row.ville || '',
+    hours:row.horaires || null, automat:row.horaires_automate_24_24 === 'Oui', prices };
+}
+
+async function downloadStations(){
+  // Ask only for the columns we use; if the server rejects the list, take the full export
+  const columns = ['id', 'geom', 'adresse', 'cp', 'ville', 'horaires', 'horaires_automate_24_24',
+    ...FUELS.flatMap(f => [`${f.key}_prix`, `${f.key}_maj`])];
+  let response = await fetch(`${FUEL_EXPORT}?select=${columns.join(',')}`, { cache:'no-store' });
+  if (response.status === 400) response = await fetch(FUEL_EXPORT, { cache:'no-store' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const stations = (await response.json()).map(toStation).filter(Boolean);
+  if (!stations.length) throw new Error('No stations in the response');
+  // sw.js keeps the download for an hour and says when it was made
+  return { fetchedAt:Number(response.headers.get('x-fetched-at')) || Date.now(), stations };
+}
+
+const isFresh = data => data && Date.now() - data.fetchedAt < REFRESH_MS;
+
+// Show the data we have, downloading a new copy only if it is over an hour old
+function refreshGas(){
+  if (gasLoading) return gasLoading;
+  return gasLoading = (async () => {
+    if (gasData) drawGas();
+    if (isFresh(gasData) || Date.now() - lastFailure < RETRY_MS) return;
+    if (!gasData) gasStatus('Loading stations…');
+    try {
+      gasData = await downloadStations();
+      drawGas();
+      if (!isFresh(gasData)) lastFailure = Date.now(); // sw.js could only give us its old copy
+    } catch (err) {
+      lastFailure = Date.now();
+      console.warn('Could not load gas stations', err);
+      gasStatus(gasData ? `Update failed. ${updatedText()}` : 'Could not load stations. Trying again in 5 minutes.');
+    }
+  })().finally(() => gasLoading = null);
+}
+
+const updatedText = () => `Prices downloaded ${new Date(gasData.fetchedAt).toLocaleString([], { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' })}`;
+function gasStatus(text){ $('#fuel-status').textContent = text; }
+function showGasStatus(){
+  if (gasData) gasStatus(map.getZoom() < GAS_MIN_ZOOM ? 'Zoom in to see stations' : updatedText());
+}
+
+function drawGas(){
+  // Each fuel sold becomes a property, so the map filter is just "has this property"
+  const geojson = { type:'FeatureCollection', features:gasData.stations.map((station, index) => ({
+    type:'Feature', geometry:{ type:'Point', coordinates:[station.lon, station.lat] },
+    properties:{ index, ...Object.fromEntries(Object.entries(station.prices).map(([key, [price]]) => [key, price])) } })) };
+  if (map.getSource('gas-stations')) map.getSource('gas-stations').setData(geojson);
+  else {
+    map.addSource('gas-stations', { type:'geojson', data:geojson, attribution:'Fuel prices: Ministère de l’Économie' });
+    map.addLayer({ id:'gas-stations', type:'circle', source:'gas-stations', minzoom:GAS_MIN_ZOOM,
+      filter:['has', selectedFuel],
+      layout:{ visibility: gasOn ? 'visible' : 'none' },
+      paint:{ 'circle-color':'#ff9f1a', 'circle-stroke-color':'#000', 'circle-stroke-width':1.5,
+        'circle-radius':['interpolate', ['linear'], ['zoom'], 9, 4, 12, 7, 16, 10] } });
+    map.on('click', 'gas-stations', e => gasPopup(gasData.stations[e.features[0].properties.index]));
+    map.on('mouseenter', 'gas-stations', () => map.getCanvas().style.cursor = 'pointer');
+    map.on('mouseleave', 'gas-stations', () => map.getCanvas().style.cursor = '');
+    placeOverlays();
+  }
+  showGasStatus();
+}
+map.on('zoomend', showGasStatus);
+// Keep an open page up to date (refreshGas does nothing while the data is under an hour old)
+setInterval(() => { if (gasOn && !document.hidden) refreshGas(); }, 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (gasOn && !document.hidden) refreshGas(); });
+
+// ----- Popup -----
+const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const asList = value => value == null ? [] : Array.isArray(value) ? value : [value];
+
+// The feed stores hours as JSON text: { jour:[{ "@id":"1", "@ferme":"", horaire:{ "@ouverture":"06.00", "@fermeture":"21.00" } }] }
+function weekHours(raw){
+  let days = [];
+  try { days = asList((typeof raw === 'string' ? JSON.parse(raw) : raw)?.jour); } catch {}
+  return DAY_NAMES.map((name, i) => {
+    const day = days.find(d => Number(d['@id']) === i + 1);
+    if (day?.['@ferme'] === '1') return [name, 'Closed'];
+    const slots = asList(day?.horaire).map(slot => {
+      const open = slot['@ouverture']?.replace('.', ':'), close = slot['@fermeture']?.replace('.', ':');
+      return open && close ? `${open}–${close}` : null;
+    }).filter(Boolean);
+    return [name, slots.join(', ') || 'Not provided'];
+  });
+}
+
+function element(tag, text, className){
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+function table(rows){
+  const node = element('table');
+  for (const [head, ...cells] of rows) {
+    const tr = node.insertRow();
+    tr.append(element('th', head));
+    for (const cell of cells) tr.insertCell().textContent = cell;
+  }
+  return node;
+}
+
+function gasPopup(station){
+  const box = element('div', '', 'gas');
+  // The feed has no station or brand names, so the address is the title
+  box.append(element('strong', station.address || 'Gas station'),
+    element('small', `${station.postcode} ${station.city}`.trim()));
+
+  box.append(element('h3', 'Prices per litre'));
+  const priceRows = FUELS.filter(f => station.prices[f.key]).map(({ key, label }) => {
+    const [price, updated] = station.prices[key];
+    const date = updated ? new Date(updated).toLocaleDateString([], { day:'numeric', month:'short' }) : '';
+    return [label, `${price.toFixed(3)} €`, date];
+  });
+  box.append(priceRows.length ? table(priceRows) : element('div', 'No prices reported', 'note'));
+
+  box.append(element('h3', 'Opening hours'));
+  if (station.automat) box.append(element('div', 'Card payment pumps open 24/7', 'note'));
+  box.append(table(weekHours(station.hours)));
+
+  new maplibregl.Popup({ maxWidth:'330px', offset:10 }).setLngLat([station.lon, station.lat]).setDOMContent(box).addTo(map);
+}
+
 const lbtn = $('#lbtn');
 function togglePanel(open){ panel.classList.toggle('show', open); lbtn.setAttribute('aria-expanded', open); }
 lbtn.onclick = () => togglePanel(!panel.classList.contains('show'));

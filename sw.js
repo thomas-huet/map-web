@@ -2,6 +2,9 @@
 const SHELL = 'shell-v5';
 const TILES = 'tiles-v1';
 const MAX_TILES = 12000; // oldest entries are dropped beyond this
+const FUEL = 'fuel-v1';  // gas station list and prices
+const FUEL_MAX_AGE = 60 * 60 * 1000; // download at most once per hour
+const FUEL_KEY = 'gas-stations.json';
 const CDN = [
   'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js',
   'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css',
@@ -18,7 +21,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== SHELL && k !== TILES).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k !== SHELL && k !== TILES && k !== FUEL).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -38,11 +41,15 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   if (url.hostname === 'nominatim.openstreetmap.org') return; // search is online-only
 
+  if (isFuel(url)) return e.respondWith(hourlyCache(req));
   if (isTile(url)) return e.respondWith(cacheFirst(req, TILES, true));
   if (isMeta(url)) return e.respondWith(networkFirst(req, TILES));
   if (url.hostname === 'cdn.jsdelivr.net') return e.respondWith(cacheFirst(req, SHELL, false));
   if (url.origin === location.origin) return e.respondWith(networkFirst(req, SHELL));
 });
+
+const isFuel = u =>
+  u.hostname === 'data.economie.gouv.fr' && u.pathname.includes('/prix-des-carburants-en-france-flux-instantane-v2/exports/');
 
 const cacheable = r => r && (r.ok || r.type === 'opaque');
 
@@ -66,6 +73,27 @@ async function networkFirst(req, name) {
     return res;
   } catch (err) {
     const hit = await cache.match(req, { ignoreSearch: false });
+    if (hit) return hit;
+    throw err;
+  }
+}
+
+// Serve the saved gas stations while they are under an hour old, then download again.
+// If the download fails, the old copy is better than nothing.
+// The x-fetched-at header tells the page how old the prices are.
+async function hourlyCache(req) {
+  const cache = await caches.open(FUEL);
+  const hit = await cache.match(FUEL_KEY);
+  if (hit && Date.now() - Number(hit.headers.get('x-fetched-at')) < FUEL_MAX_AGE) return hit;
+  try {
+    const res = await fetch(req);
+    if (!res.ok) return hit || res;
+    const copy = new Response(await res.blob(), {
+      headers: { 'Content-Type': 'application/json', 'x-fetched-at': String(Date.now()) }
+    });
+    await cache.put(FUEL_KEY, copy.clone()).catch(err => console.warn('Could not save gas stations', err));
+    return copy;
+  } catch (err) {
     if (hit) return hit;
     throw err;
   }
