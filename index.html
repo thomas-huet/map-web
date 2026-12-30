@@ -414,12 +414,12 @@ function stationPopup(f){
 // https://transport.data.gouv.fr/datasets/prix-des-carburants-en-france-flux-instantane-v2-amelioree
 const FUEL_EXPORT = 'https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/prix-des-carburants-en-france-flux-instantane-v2/exports/json';
 const FUELS = [
-  { key:'gazole', label:'Gazole' },
+  { key:'gplc',   label:'GPLc' },
   { key:'sp95',   label:'SP95' },
   { key:'e10',    label:'SP95-E10' },
   { key:'sp98',   label:'SP98' },
   { key:'e85',    label:'E85' },
-  { key:'gplc',   label:'GPLc' },
+  { key:'gazole', label:'Gazole' },
 ];
 const REFRESH_MS = 60 * 60 * 1000; // download at most once per hour
 const RETRY_MS = 5 * 60 * 1000;    // pause after a failed download
@@ -522,6 +522,25 @@ function showGasStatus(){
   if (gasData) gasStatus(map.getZoom() < GAS_MIN_ZOOM ? 'Zoom in to see stations' : updatedText());
 }
 
+// Fuel pump on an orange disc, drawn here so style.json needs no sprite entry
+function gasIcon(){
+  const size = 64, canvas = document.createElement('canvas'); canvas.width = canvas.height = size;
+  const g = canvas.getContext('2d');
+  g.beginPath(); g.arc(size/2, size/2, size/2 - 3, 0, 2 * Math.PI);
+  g.fillStyle = '#ff9f1a'; g.fill();
+  g.lineWidth = 4; g.strokeStyle = '#000'; g.stroke();
+  // The pump is drawn on a 24 x 24 grid, centred in the disc
+  g.translate(size/2, size/2); g.scale(1.7, 1.7); g.translate(-12, -12);
+  g.lineWidth = 2; g.lineCap = g.lineJoin = 'round';
+  g.fillStyle = '#000';
+  g.fillRect(4, 3, 10, 18);    // body
+  g.fillRect(3, 20, 12, 2);    // base
+  g.fillStyle = '#ff9f1a';
+  g.fillRect(6, 5.5, 6, 5);    // display window
+  g.stroke(new Path2D('M14 11h1.5a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 0 3 0V9l-3-3.5')); // hose and nozzle
+  return g.getImageData(0, 0, size, size);
+}
+
 function drawGas(){
   // Each fuel sold becomes a property, so the map filter is just "has this property"
   const geojson = { type:'FeatureCollection', features:gasData.stations.map((station, index) => ({
@@ -530,11 +549,12 @@ function drawGas(){
   if (map.getSource('gas-stations')) map.getSource('gas-stations').setData(geojson);
   else {
     map.addSource('gas-stations', { type:'geojson', data:geojson, attribution:'Fuel prices: Ministère de l’Économie' });
-    map.addLayer({ id:'gas-stations', type:'circle', source:'gas-stations', minzoom:GAS_MIN_ZOOM,
+    map.addImage('gas-pump', gasIcon(), { pixelRatio:2 });
+    map.addLayer({ id:'gas-stations', type:'symbol', source:'gas-stations', minzoom:GAS_MIN_ZOOM,
       filter:['has', selectedFuel],
-      layout:{ visibility: gasOn ? 'visible' : 'none' },
-      paint:{ 'circle-color':'#ff9f1a', 'circle-stroke-color':'#000', 'circle-stroke-width':1.5,
-        'circle-radius':['interpolate', ['linear'], ['zoom'], 9, 4, 12, 7, 16, 10] } });
+      layout:{ visibility: gasOn ? 'visible' : 'none',
+        'icon-image':'gas-pump', 'icon-allow-overlap':true, 'icon-ignore-placement':true, // never hide a station
+        'icon-size':['interpolate', ['linear'], ['zoom'], 9, .5, 12, .8, 16, 1] } });
     map.on('click', 'gas-stations', e => gasPopup(gasData.stations[e.features[0].properties.index]));
     map.on('mouseenter', 'gas-stations', () => map.getCanvas().style.cursor = 'pointer');
     map.on('mouseleave', 'gas-stations', () => map.getCanvas().style.cursor = '');
@@ -600,7 +620,7 @@ function gasPopup(station){
   if (station.automat) box.append(element('div', 'Card payment pumps open 24/7', 'note'));
   box.append(table(weekHours(station.hours)));
 
-  new maplibregl.Popup({ maxWidth:'330px', offset:10 }).setLngLat([station.lon, station.lat]).setDOMContent(box).addTo(map);
+  new maplibregl.Popup({ maxWidth:'330px', offset:16 }).setLngLat([station.lon, station.lat]).setDOMContent(box).addTo(map);
 }
 
 const lbtn = $('#lbtn');
