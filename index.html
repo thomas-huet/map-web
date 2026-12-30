@@ -465,7 +465,11 @@ function setGas(on){
 }
 function setFuel(key){
   selectedFuel = key; store.set('fuel', key);
-  if (map.getLayer('gas-stations')) map.setFilter('gas-stations', ['has', key]);
+  if (map.getLayer('gas-stations')) {
+    map.setFilter('gas-stations', ['has', key]);
+    colorStations();
+    showGasStatus();
+  }
 }
 
 // One export row -> the compact record we keep
@@ -519,15 +523,42 @@ function refreshGas(){
 const updatedText = () => `Prices downloaded ${new Date(gasData.fetchedAt).toLocaleString([], { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' })}`;
 function gasStatus(text){ $('#fuel-status').textContent = text; }
 function showGasStatus(){
-  if (gasData) gasStatus(map.getZoom() < GAS_MIN_ZOOM ? 'Zoom in to see stations' : updatedText());
+  if (!gasData) return;
+  if (map.getZoom() < GAS_MIN_ZOOM) return gasStatus('Zoom in to see stations');
+  const key = priceRange ? `Green: ${priceRange[0].toFixed(2)} € or less. Red: ${priceRange[1].toFixed(2)} € or more. ` : '';
+  gasStatus(key + updatedText());
 }
 
-// Fuel pump on an orange disc, drawn here so style.json needs no sprite entry
-function gasIcon(){
+// Fuel pumps on green (cheap) to red (expensive) discs, drawn here so style.json needs no sprite entry
+const PRICE_LEVELS = 11;
+const levelColor = level => `hsl(${120 * (1 - level / (PRICE_LEVELS - 1))}, 80%, 48%)`;
+let priceRange = null; // [cheap, expensive] for the selected fuel
+
+// Compare with all of France, so a station keeps its colour as you move the map.
+// The 5% cheapest and 5% dearest are clamped, so a few extreme prices don't flatten the scale.
+function findPriceRange(key){
+  const prices = gasData.stations.map(s => s.prices[key]?.[0]).filter(Boolean).sort((a, b) => a - b);
+  if (!prices.length) return null;
+  const at = share => prices[Math.round(share * (prices.length - 1))];
+  return [at(.05), at(.95)];
+}
+
+function colorStations(){
+  priceRange = findPriceRange(selectedFuel);
+  const [low, high] = priceRange || [0, 1];
+  const width = Math.max(high - low, .01); // map steps must strictly increase
+  const icon = ['step', ['coalesce', ['get', selectedFuel], 0], 'gas-pump-0'];
+  for (let level = 1; level < PRICE_LEVELS; level++)
+    icon.push(low + width * (level - .5) / (PRICE_LEVELS - 1), `gas-pump-${level}`);
+  map.setLayoutProperty('gas-stations', 'icon-image', icon);
+  map.setLayoutProperty('gas-stations', 'symbol-sort-key', ['-', 0, ['coalesce', ['get', selectedFuel], 0]]); // cheaper on top
+}
+
+function gasIcon(color){
   const size = 64, canvas = document.createElement('canvas'); canvas.width = canvas.height = size;
   const g = canvas.getContext('2d');
   g.beginPath(); g.arc(size/2, size/2, size/2 - 3, 0, 2 * Math.PI);
-  g.fillStyle = '#ff9f1a'; g.fill();
+  g.fillStyle = color; g.fill();
   g.lineWidth = 4; g.strokeStyle = '#000'; g.stroke();
   // The pump is drawn on a 24 x 24 grid, centred in the disc
   g.translate(size/2, size/2); g.scale(1.7, 1.7); g.translate(-12, -12);
@@ -535,7 +566,7 @@ function gasIcon(){
   g.fillStyle = '#000';
   g.fillRect(4, 3, 10, 18);    // body
   g.fillRect(3, 20, 12, 2);    // base
-  g.fillStyle = '#ff9f1a';
+  g.fillStyle = color;
   g.fillRect(6, 5.5, 6, 5);    // display window
   g.stroke(new Path2D('M14 11h1.5a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 0 3 0V9l-3-3.5')); // hose and nozzle
   return g.getImageData(0, 0, size, size);
@@ -549,17 +580,19 @@ function drawGas(){
   if (map.getSource('gas-stations')) map.getSource('gas-stations').setData(geojson);
   else {
     map.addSource('gas-stations', { type:'geojson', data:geojson, attribution:'Fuel prices: Ministère de l’Économie' });
-    map.addImage('gas-pump', gasIcon(), { pixelRatio:2 });
+    for (let level = 0; level < PRICE_LEVELS; level++)
+      map.addImage(`gas-pump-${level}`, gasIcon(levelColor(level)), { pixelRatio:2 });
     map.addLayer({ id:'gas-stations', type:'symbol', source:'gas-stations', minzoom:GAS_MIN_ZOOM,
       filter:['has', selectedFuel],
       layout:{ visibility: gasOn ? 'visible' : 'none',
-        'icon-image':'gas-pump', 'icon-allow-overlap':true, 'icon-ignore-placement':true, // never hide a station
+        'icon-allow-overlap':true, 'icon-ignore-placement':true, // never hide a station
         'icon-size':['interpolate', ['linear'], ['zoom'], 9, .5, 12, .8, 16, 1] } });
     map.on('click', 'gas-stations', e => gasPopup(gasData.stations[e.features[0].properties.index]));
     map.on('mouseenter', 'gas-stations', () => map.getCanvas().style.cursor = 'pointer');
     map.on('mouseleave', 'gas-stations', () => map.getCanvas().style.cursor = '');
     placeOverlays();
   }
+  colorStations();
   showGasStatus();
 }
 map.on('zoomend', showGasStatus);
