@@ -423,7 +423,7 @@ const FUELS = [
 ];
 const REFRESH_MS = 60 * 60 * 1000; // download at most once per hour
 const RETRY_MS = 5 * 60 * 1000;    // pause after a failed download
-const GAS_MIN_ZOOM = 9;            // about 10,000 stations: too crowded when zoomed further out
+const GAS_MIN_ZOOM = 8;            // about 10,000 stations: too crowded when zoomed further out
 
 let gasOn = store.get('gas', false);
 let selectedFuel = store.get('fuel', 'gazole');
